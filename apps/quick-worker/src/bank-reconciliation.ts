@@ -1,3 +1,4 @@
+import { incomeCorrectionSchema } from "./movement-edit.js";
 // Verified snapshots and arithmetic reconciliation against labeled, already recorded bank movements.
 // This is NOT a bank connection or a live balance. Never alter ledger records.
 import type { QuickD1 } from "./index.js";
@@ -89,6 +90,7 @@ async function bankFlows(db:QuickD1,owner:string,windows:Window[]):Promise<Map<s
  const rangeEnd=new Date(Date.parse(through)+86400000).toISOString();
   const transferTable=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='quick_v42_own_transfers'").first<{name:string}>();
  const transferSql=transferTable?` UNION ALL SELECT bank_label,occurred_at,ABS(signed_minor),CASE WHEN signed_minor<0 THEN 'debit' ELSE 'credit' END,0,0,CASE WHEN lower(trim(bank_label))='efectivo' THEN 'cash' ELSE 'deposit' END FROM quick_v42_own_transfer_legs WHERE owner_id=? AND occurred_at BETWEEN ? AND ?`:"";
+ const activeIncome=await incomeCorrectionSchema(db)?" AND deleted_at IS NULL":"";
  const query=`
   WITH periods AS (
     SELECT json_extract(value,'$.id') id, lower(trim(json_extract(value,'$.label'))) label,
@@ -113,7 +115,7 @@ async function bankFlows(db:QuickD1,owner:string,windows:Window[]):Promise<Map<s
     UNION ALL
     SELECT CASE WHEN payment_method='cash' THEN 'Efectivo' ELSE bank_label END,occurred_at,amount_minor,'credit',0,0,CASE WHEN payment_method='cash' THEN 'cash' ELSE 'deposit' END
     FROM quick_income_entries
-    WHERE owner_id=? AND occurred_at BETWEEN ? AND ? AND currency='COP'
+    WHERE owner_id=? AND occurred_at BETWEEN ? AND ? AND currency='COP' ${activeIncome}
       AND payment_method IN ('bank_transfer','digital_wallet','cash')
     UNION ALL
     SELECT bank_label,occurred_at,amount_minor,'credit',1,0,'deposit'
@@ -207,7 +209,7 @@ export async function verifiedBalances(db:QuickD1,owner:string):Promise<Response
  const aliases=await db.prepare(
   "SELECT bank_label AS label FROM quick_shortcut_expenses WHERE owner_id=? AND deleted_at IS NULL "+
   "AND bank_label IS NOT NULL UNION SELECT bank_label FROM quick_income_entries "+
-  "WHERE owner_id=? AND bank_label IS NOT NULL UNION SELECT bank_label "+
+  "WHERE owner_id=? AND bank_label IS NOT NULL"+(await incomeCorrectionSchema(db)?" AND deleted_at IS NULL":"")+" UNION SELECT bank_label "+
   "FROM quick_statement_credits WHERE owner_id=? UNION SELECT bank_label "+
   "FROM quick_manual_entries WHERE owner_id=? AND deleted_at IS NULL AND bank_label IS NOT NULL "+
   "ORDER BY label LIMIT 50"
