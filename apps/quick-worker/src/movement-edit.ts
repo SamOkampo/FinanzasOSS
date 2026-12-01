@@ -101,7 +101,7 @@ export async function changeMovement(db:QuickD1,owner:string,body:unknown):Promi
 
 /** Corrections preserve the income row, source identity and shortcut key. */
 export async function incomeCorrectionSchema(db:QuickD1):Promise<boolean>{
-  const columns=await db.prepare("PRAGMA table_info(quick_income_entries)").all<{name:string}>();
+  const columns=await db.prepare("SELECT name FROM pragma_table_info('quick_income_entries')").all<{name:string}>();
   return ["revision","deleted_at","edited_at"].every(name=>columns.results.some(c=>c.name===name));
 }
 async function changeIncome(db:QuickD1,owner:string,d:Body):Promise<Response>{
