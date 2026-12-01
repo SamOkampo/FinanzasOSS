@@ -1,3 +1,4 @@
+import { incomeCorrectionSchema } from "./movement-edit.js";
 // Genuine money received (income), never a negative expense or internal transfer.
 // Owner identity is supplied by Cloudflare Access (browser) or existing device token (Shortcut).
 import type { QuickD1 } from "./index.js";
@@ -16,7 +17,7 @@ const CATEGORY_LABELS = new Map([
 ]);
 type StoredIncome = {
   id:string; amount_minor:number; currency:string; concept:string;
-  bank_label:string|null; payment_method:string; income_category:string;
+  bank_label:string|null; payment_method:string; income_category:string; deleted_at?:string|null;
 };
 function reply(body:unknown,status=200):Response {
   return new Response(JSON.stringify(body),{status,headers:{
@@ -70,11 +71,13 @@ export async function saveIncome(db:QuickD1,owner:string,body:unknown,confirmed:
   ).bind(crypto.randomUUID(),owner,d.key,d.minor,new Date().toISOString(),
     d.concept,d.category,d.method,d.bankLabel).first<{id:string}>();
   if(inserted)return reply({entryId:inserted.id,replayed:false,direction:"credit",kind:"income"},201);
+  const editable=await incomeCorrectionSchema(db);
   const existing=await db.prepare(
-    "SELECT id,amount_minor,currency,concept,bank_label,payment_method,income_category "+
+    "SELECT id,amount_minor,currency,concept,bank_label,payment_method,income_category"+(editable?",deleted_at":"")+" "+
     "FROM quick_income_entries WHERE owner_id=? AND client_entry_id=? LIMIT 1"
   ).bind(owner,d.key).first<StoredIncome>();
   if(!existing)return reply({error:"Unable to verify income save"},503);
+  if(existing.deleted_at)return reply({error:"Income was removed; use a new entry key only for a new receipt"},409);
   if(existing.amount_minor!==d.minor||existing.currency!=="COP"||
      existing.concept!==d.concept||existing.bank_label!==d.bankLabel||
      existing.payment_method!==d.method||existing.income_category!==d.category)

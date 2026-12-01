@@ -19,11 +19,11 @@ function validBody(data:unknown):Body {
     throw new MovementInputError("Object required");
   const d=data as Body;
   if(Object.keys(d).some(x=>!["operation","source","id","expectedRevision","confirmed",
-    "amount","concept","paymentMethod","bankLabel"].includes(x)))
+    "amount","concept","paymentMethod","bankLabel","incomeCategory","date"].includes(x)))
     throw new MovementInputError("Unsupported field");
   if(d.operation!=="edit"&&d.operation!=="delete")
     throw new MovementInputError("Invalid operation");
-  if(d.source!=="manual"&&d.source!=="accountless")
+  if(d.source!=="manual"&&d.source!=="accountless"&&d.source!=="income")
     throw new MovementInputError("Invalid movement source");
   if(typeof d.id!=="string"||!(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(d.id)||
@@ -55,6 +55,8 @@ function cleanText(value:unknown,max:number){
 }
 export async function changeMovement(db:QuickD1,owner:string,body:unknown):Promise<Response>{
   const d=validBody(body);
+  if(d.source==="income")return changeIncome(db,owner,d);
+  if(d.incomeCategory!==undefined||d.date!==undefined)throw new MovementInputError("Income-only fields");
   const table=d.source==="manual"?"quick_manual_entries":"quick_shortcut_expenses";
   // SQL table name comes ONLY from a fixed internal allowlist.
   const id=d.id as string,rev=d.expectedRevision as number;
@@ -95,4 +97,48 @@ export async function changeMovement(db:QuickD1,owner:string,body:unknown):Promi
     .first<{id:string;revision:number}>();
   if(!updated)return reply({error:"Movement changed, reload the list"},409);
   return reply({saved:true,id,revision:updated.revision});
+}
+
+/** Corrections preserve the income row, source identity and shortcut key. */
+export async function incomeCorrectionSchema(db:QuickD1):Promise<boolean>{
+  const columns=await db.prepare("PRAGMA table_info(quick_income_entries)").all<{name:string}>();
+  return ["revision","deleted_at","edited_at"].every(name=>columns.results.some(c=>c.name===name));
+}
+async function changeIncome(db:QuickD1,owner:string,d:Body):Promise<Response>{
+  if(!await incomeCorrectionSchema(db))return reply({error:"Income corrections not available yet"},503);
+  const id=d.id as string,rev=d.expectedRevision as number;
+  const row=await db.prepare("SELECT id,kind,currency,occurred_at,revision,deleted_at FROM quick_income_entries WHERE owner_id=? AND id=?")
+    .bind(owner,id).first<{id:string;kind:string;currency:string;occurred_at:string;revision:number;deleted_at:string|null}>();
+  if(!row)return reply({error:"Movement not found"},404);
+  if(row.deleted_at||row.revision!==rev)return reply({error:"Movement changed, reload the list"},409);
+  const stamp=new Date().toISOString();
+  if(d.operation==="delete"){
+    if(Object.keys(d).some(x=>["amount","concept","paymentMethod","bankLabel","incomeCategory","date"].includes(x)))
+      throw new MovementInputError("Delete does not accept editable fields");
+    const updated=await db.prepare("UPDATE quick_income_entries SET deleted_at=?,revision=revision+1 WHERE owner_id=? AND id=? AND revision=? AND deleted_at IS NULL RETURNING id,revision")
+      .bind(stamp,owner,id,rev).first<{id:string;revision:number}>();
+    return updated?reply({deleted:true,id,revision:updated.revision}):reply({error:"Movement changed, reload the list"},409);
+  }
+  const amount=amountInMinor(d.amount),concept=cleanText(d.concept,120);
+  const method=d.paymentMethod,category=d.incomeCategory;
+  if(typeof method!=="string"||!["cash","bank_transfer","digital_wallet","other"].includes(method))
+    throw new MovementInputError("Invalid receiving method");
+  if(typeof category!=="string"||!["payment","salary","sales","commission","interest","refund","other"].includes(category))
+    throw new MovementInputError("Invalid income category");
+  const bankLabel=d.bankLabel==null||d.bankLabel===""?null:cleanText(d.bankLabel,80);
+  const bankRequired=method==="bank_transfer"||method==="digital_wallet";
+  if(bankRequired!==Boolean(bankLabel))throw new MovementInputError("Invalid receiving bank");
+  const day=d.date;
+  if(typeof day!=="string"||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day)||day<"2000-01-01")
+    throw new MovementInputError("Invalid income date");
+  const date=new Date(day+"T05:00:00.000Z");
+  const localNow=new Date(Date.now()-18000000).toISOString().slice(0,10);
+  if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==day||day>localNow)
+    throw new MovementInputError("Invalid income date");
+  // Preserve the original local time of day; Colombia is UTC-05.
+  const localOriginal=new Date(Date.parse(row.occurred_at)-18000000).toISOString();
+  const occurredAt=new Date(Date.parse(day+localOriginal.slice(10))+18000000).toISOString();
+  const updated=await db.prepare("UPDATE quick_income_entries SET amount_minor=?,concept=?,payment_method=?,bank_label=?,income_category=?,occurred_at=?,edited_at=?,revision=revision+1 WHERE owner_id=? AND id=? AND revision=? AND deleted_at IS NULL AND kind='income' AND currency='COP' RETURNING id,revision")
+    .bind(amount,concept,method,bankLabel,category,occurredAt,stamp,owner,id,rev).first<{id:string;revision:number}>();
+  return updated?reply({saved:true,id,revision:updated.revision}):reply({error:"Movement changed, reload the list"},409);
 }

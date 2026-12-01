@@ -10,7 +10,7 @@ for(const name of ["0001_quick_d1","0002_shortcut_devices","0003_accountless_sho
  "0004_staging_reset_challenges","0005_scoped_reset_confirmation","0006_push_subscriptions",
  "0007_spending_limits","0008_movement_edit_soft_delete","0009_push_test",
  "0010_categories_ai","0011_category_auto_questions","0012_statement_credits",
- "0013_income_capture"]){
+ "0013_income_capture","0028_income_corrections"]){
   sql.exec(readFileSync(new URL("../apps/quick-worker/migrations/"+name+".sql",import.meta.url),"utf8"));
 }
 const db={prepare(query){let args=[];return {
@@ -114,5 +114,26 @@ assert.match(DASH_HTML,/id="add-income-movement"/);
 assert.match(INCOME_JS,/#income/);
 assert.ok(!INCOME_JS.includes("localStorage")&&!INCOME_JS.includes("sessionStorage"));
 new Function(INCOME_JS);
+const change="/api/quick/studio/movement/change";
+const correction={operation:"edit",source:"income",id:created.body.entryId,expectedRevision:0,confirmed:true,
+ amount:"26000.50",concept:"Ingreso corregido",paymentMethod:"digital_wallet",bankLabel:"Plata Pay",incomeCategory:"interest",date:"2026-11-14"};
+assert.equal((await call(change,"POST",correction,owner(B))).status,404);
+assert.equal((await call(change,"POST",{...correction,confirmed:false})).status,422);
+assert.equal((await call(change,"POST",{...correction,date:"2026-02-30"})).status,422);
+assert.equal((await call(change,"POST",{...correction,bankLabel:null})).status,422);
+assert.equal((await call(change,"POST",correction)).status,200);
+assert.equal((await call(change,"POST",correction)).status,409);
+const edited=(await call("/api/quick/dashboard/movements")).body.entries.find(x=>x.id===created.body.entryId);
+assert.equal(edited.amount_minor,"2600050");assert.equal(edited.revision,1);assert.equal(edited.income_category,"interest");assert.equal(edited.source,"income");
+assert.equal(new Date(Date.parse(edited.occurred_at)-18000000).toISOString().slice(0,10),"2026-11-14");
+assert.equal((await call("/api/quick/dashboard/overview")).body.incomeMinor,"4816850");
+const removal={operation:"delete",source:"income",id:created.body.entryId,expectedRevision:1,confirmed:true};
+assert.equal((await call(change,"POST",removal,owner(B))).status,404);
+assert.equal((await call(change,"POST",removal)).status,200);
+assert.equal((await call(change,"POST",removal)).status,409);
+assert.equal((await call("/api/quick/dashboard/movements")).body.entries.some(x=>x.id===created.body.entryId),false);
+assert.equal((await call("/api/quick/dashboard/overview")).body.incomeMinor,"2216800");
+assert.equal((await call("/api/quick/studio/income","POST",income)).status,409);
+assert.equal(sql.prepare("SELECT COUNT(*) n FROM quick_income_entries WHERE id=?").get(created.body.entryId).n,1);
 sql.close();
 console.log("Income capture: human confirmation, iPhone token, owner isolation, idempotency, positive credit, no expense contamination PASSED");

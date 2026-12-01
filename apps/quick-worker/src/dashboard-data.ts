@@ -1,4 +1,5 @@
 import type { QuickD1 } from "./index.js";
+import { incomeCorrectionSchema } from "./movement-edit.js";
 import { quickEconomicGroupSql } from "./economic-review.js";
 
 // Finance dashboard: read-only, tenant-scoped, never infer an account,
@@ -26,17 +27,17 @@ const statementCredits = "SELECT owner_id,'statement_credit' AS source,id,NULL A
   "0 AS revision,'credit' AS direction,economic_purpose," +
   "CASE WHEN economic_purpose='income' THEN 'payment' ELSE NULL END AS income_category " +
   "FROM quick_statement_credits WHERE owner_id=?";
-const incomeEntries = "SELECT owner_id,'income' AS source,id,NULL AS account_id," +
+const incomeEntries = (editable:boolean)=>"SELECT owner_id,'income' AS source,id,NULL AS account_id," +
   "amount_minor,currency,payment_method,kind,occurred_at,concept AS merchant,bank_label," +
-  "0 AS revision,'credit' AS direction,'income' AS economic_purpose,income_category " +
-  "FROM quick_income_entries WHERE owner_id=?";
-const baseMovementSql = accountBound + " UNION ALL " + accountFree + " UNION ALL " + statementCredits +
-  " UNION ALL " + incomeEntries;
+  (editable?"revision":"-1")+" AS revision,'credit' AS direction,'income' AS economic_purpose,income_category " +
+  "FROM quick_income_entries WHERE owner_id=?"+(editable?" AND deleted_at IS NULL":"");
+
 async function movementProjection(db: QuickD1,owner:string){
   const enabled=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='quick_v42_own_transfers'").first<{name:string}>();
   const corrections=enabled?await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='quick_v421_transfer_audit'").first<{name:string}>():null;
   const transferRevision=corrections?"(SELECT COUNT(*) FROM quick_v421_transfer_audit a WHERE a.owner_id=quick_v42_own_transfers.owner_id AND a.transfer_id=quick_v42_own_transfers.id)":"0";
   const transferSql=" UNION ALL SELECT owner_id,'own_transfer',id,NULL,amount_minor,'COP','bank_transfer','transfer',occurred_at,from_bank_label || ' → ' || to_bank_label,from_bank_label,"+transferRevision+",'debit','transfer',NULL FROM quick_v42_own_transfers WHERE owner_id=?";
+  const baseMovementSql=accountBound+" UNION ALL "+accountFree+" UNION ALL "+statementCredits+" UNION ALL "+incomeEntries(await incomeCorrectionSchema(db));
   const allMovementSql=baseMovementSql+(enabled?transferSql:"");
   const classifiedMovements="SELECT m.*,"+quickEconomicGroupSql()+" AS economic_group FROM ("+allMovementSql+") m LEFT JOIN quick_movement_categories c ON c.owner_id=m.owner_id AND c.source=m.source AND c.movement_id=m.id LEFT JOIN quick_auto_categories a ON a.owner_id=m.owner_id AND a.source=m.source AND a.movement_id=m.id";
   const owners=enabled?[owner,owner,owner,owner,owner]:[owner,owner,owner,owner];

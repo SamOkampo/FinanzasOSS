@@ -1,3 +1,4 @@
+import { incomeCorrectionSchema } from "./movement-edit.js";
 import { reviewDigestV41 } from "./statement-review-digest-v41.js";
 // FinanzasOSS v41.1 - read-only statement reconciliation explorer.
 // Does NOT create/mutate any movements or attempt bank synchronization.
@@ -71,7 +72,7 @@ async function existing(db:QuickD1,owner:string,bank:string,day:string,minor:num
     "SELECT id,'manual' AS source,merchant AS label,amount_minor,occurred_at FROM quick_manual_entries WHERE "+filter+
     " AND deleted_at IS NULL LIMIT 12"
     :"SELECT id,'income' AS source,concept AS label,amount_minor,occurred_at FROM quick_income_entries WHERE "+filter+
-    " UNION ALL SELECT id,'statement_credit' AS source,merchant AS label,amount_minor,occurred_at FROM quick_statement_credits WHERE "+filter+" LIMIT 12";
+    (await incomeCorrectionSchema(db)?" AND deleted_at IS NULL":"")+" UNION ALL SELECT id,'statement_credit' AS source,merchant AS label,amount_minor,occurred_at FROM quick_statement_credits WHERE "+filter+" LIMIT 12";
   return (await db.prepare(sql).bind(owner,bank,minor,day,owner,bank,minor,day).all<Existing>()).results;
 }
 export async function previewReconciliationV41(db:QuickD1,owner:string,raw:unknown):Promise<Response>{
